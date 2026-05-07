@@ -17,14 +17,11 @@ class AIService:
                 reason="文本过短无法分析"
             )
 
-        prompt = f"""你是一位专业的影视评论情感分析师。你的任务是对观众的中文影评进行情感分析，并给出专业的分析意见。
+        prompt = f"""分析以下影评的情感倾向（仅返回JSON）：
 
-请仔细阅读下面的影评内容，从观众的角度分析其情感倾向：
+影评：{text}
 
-影评内容：{text}
-
-请返回JSON格式的分析结果：
-{{"sentiment": "positive/negative/neutral", "confidence": 0.0~1.0, "reason": "一句话情感分析理由"}}"""
+{{"sentiment": "positive/negative/neutral", "confidence": 0.0~1.0, "reason": "简短理由"}}"""
 
         headers = {
             "Authorization": f"Bearer {self.api_key}",
@@ -75,39 +72,16 @@ class AIService:
                 "recommendations": "请先收集足够的观众评论数据"
             }
 
-        prompt = f"""你是专业的影视行业评论分析师。现在需要对一部电影的观众评论进行全面分析和总结。
+        prompt = f"""分析电影《{keyword}》的观众评论。
 
-电影名称：{keyword}
+统计：正面{positive_count}条 负面{negative_count}条 中性{neutral_count}条
 
-评论统计：
-- 正面评论：{positive_count}条
-- 负面评论：{negative_count}条
-- 中性评论：{neutral_count}条
+{chr(10).join([f"正面：{c[:50]}..." for c in sample_positive[:2]]) if sample_positive else "无正面评论"}
+{chr(10).join([f"负面：{c[:50]}..." for c in sample_negative[:2]]) if sample_negative else "无负面评论"}
+{chr(10).join([f"中性：{c[:50]}..." for c in sample_neutral[:2]]) if sample_neutral else "无中性评论"}
 
-观众评论示例：
-正面评论示例：
-{chr(10).join([f"- {c}" for c in sample_positive[:3]]) if sample_positive else "无"}
-
-负面评论示例：
-{chr(10).join([f"- {c}" for c in sample_negative[:3]]) if sample_negative else "无"}
-
-中性评论示例：
-{chr(10).join([f"- {c}" for c in sample_neutral[:3]]) if sample_neutral else "无"}
-
-请根据以上数据，从以下维度进行专业分析：
-
-1. 总结（summary）：用一段话概括观众对该影片的整体评价，包括剧情、演技、视觉效果等方面的看法（100字以内）
-
-2. 主流情感（main_sentiment）：positive/negative/neutral
-
-3. 观众情绪（audience_mood）：用一个形容词描述观众整体情绪，如"热烈讨论中"、"口碑两极分化"、"普遍满意"等
-
-4. 关键主题（key_themes）：提取3-5个观众讨论最多的关键词或主题，如"剧情紧凑"、"演技炸裂"、"特效震撼"等
-
-5. 建议（recommendations）：针对片方或观众的建议（50字以内）
-
-请返回JSON格式：
-{{"summary": "...", "main_sentiment": "...", "audience_mood": "...", "key_themes": [...], "recommendations": "..."}}"""
+返回JSON（100字内总结，3-5个关键词）：
+{{"summary": "...", "main_sentiment": "positive/negative/neutral", "audience_mood": "...", "key_themes": [...], "recommendations": "..."}}"""
 
         headers = {
             "Authorization": f"Bearer {self.api_key}",

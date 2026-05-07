@@ -90,7 +90,7 @@ const refreshAiSummary = async () => {
   if (!store.currentKeyword) return;
   isRefreshingSummary.value = true;
   try {
-    await store.fetchAiSummary(store.currentKeyword);
+    await store.refreshAiSummary(store.currentKeyword);
   } finally {
     isRefreshingSummary.value = false;
   }

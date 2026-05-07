@@ -80,3 +80,21 @@ class TrendDataPoint(BaseModel):
 class WordCloudItem(BaseModel):
     name: str
     value: int
+
+class AISummaryModel(BaseModel):
+    id: Optional[PyObjectId] = Field(default=None, alias="_id")
+    keyword: str
+    summary: str
+    main_sentiment: str
+    audience_mood: str
+    key_themes: List[str] = []
+    recommendations: str = ""
+    positive_count: int = 0
+    negative_count: int = 0
+    neutral_count: int = 0
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+    class Config:
+        populate_by_name = True
+        json_encoders = {ObjectId: str, datetime: lambda v: v.isoformat()}

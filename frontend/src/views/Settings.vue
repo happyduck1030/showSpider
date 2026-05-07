@@ -10,6 +10,7 @@ import Badge from '../components/ui/Badge.vue';
 const store = useMonitorStore();
 const newKeyword = ref('');
 const isScraping = ref(false);
+const isScrapingAll = ref(false);
 const scrapeResult = ref(null);
 const scrapeProgress = ref('');
 const scrapedPosts = ref([]);
@@ -18,9 +19,22 @@ const alertSettings = ref({
   negativeRatio: 60,
   cooldownMinutes: 30
 });
+let scrapeThrottleTimer = null;
+
+const throttleScrape = (callback, delay = 3000) => {
+  if (scrapeThrottleTimer) {
+    alert('请稍候，正在爬取中...');
+    return true;
+  }
+  scrapeThrottleTimer = setTimeout(() => {
+    scrapeThrottleTimer = null;
+  }, delay);
+  return false;
+};
 
 const addMonitor = async () => {
   if (!newKeyword.value.trim()) return;
+  if (throttleScrape()) return;
   try {
     isScraping.value = true;
     await store.addMonitor(newKeyword.value.trim());
@@ -39,6 +53,7 @@ const removeMonitor = async (id) => {
 };
 
 const scrapeSingleMonitor = async (monitor) => {
+  if (throttleScrape()) return;
   if (confirm(`立即爬取关键词"${monitor.keyword}"的数据？`)) {
     try {
       isScraping.value = true;
@@ -112,15 +127,16 @@ const handleSSEEvent = (event) => {
 };
 
 const scrapeAll = async () => {
+  if (throttleScrape()) return;
   if (confirm('立即爬取所有监控关键词的数据？')) {
     try {
-      isScraping.value = true;
+      isScrapingAll.value = true;
       await store.scrapeAllMonitors();
       alert('已开始爬取，请稍后刷新页面查看数据');
     } catch (e) {
       alert('爬取失败');
     } finally {
-      isScraping.value = false;
+      isScrapingAll.value = false;
     }
   }
 };
@@ -203,7 +219,7 @@ onMounted(() => {
           <div class="flex items-center justify-between">
             <h3 class="font-semibold text-slate-900">监控任务管理</h3>
             <div class="flex gap-2">
-              <Button variant="primary" size="sm" @click="scrapeAll" :disabled="isScraping || store.monitors.length === 0">
+              <Button variant="primary" size="sm" @click="scrapeAll" :disabled="isScrapingAll || isScraping || store.monitors.length === 0 || scrapeThrottleTimer !== null">
                 <svg class="w-4 h-4 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
                 </svg>
@@ -233,7 +249,7 @@ onMounted(() => {
               class="flex-1 px-4 py-2.5 bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
               @keyup.enter="addMonitor"
             />
-            <Button variant="primary" @click="addMonitor" :disabled="isScraping">
+            <Button variant="primary" @click="addMonitor" :disabled="isScraping || scrapeThrottleTimer !== null">
               <svg class="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
               </svg>

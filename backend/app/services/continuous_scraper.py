@@ -83,10 +83,36 @@ class ContinuousScraper:
 
             yield {"type": "status", "message": f"共获取 {len(all_posts)} 条，正在分析情感...", "keyword": keyword}
 
+            db = get_database()
+            existing_analyzed = set()
+            if db is not None:
+                existing_docs = await db.posts.find(
+                    {"url_hash": {"$in": [p.get("url_hash") for p in all_posts]}},
+                    {"url_hash": 1, "sentiment": 1}
+                ).to_list(len(all_posts))
+                for doc in existing_docs:
+                    if doc.get("sentiment") in ("positive", "negative", "neutral"):
+                        existing_analyzed.add(doc["url_hash"])
+                print(f"[{keyword}] 数据库中已有 {len(existing_analyzed)} 条分析结果")
+
             analyzed_count = 0
             total = len(all_posts)
 
             for i, post in enumerate(all_posts):
+                url_hash = post.get("url_hash")
+                if url_hash in existing_analyzed:
+                    post["sentiment"] = "already_analyzed"
+                    post["confidence"] = 0
+                    yield {
+                        "type": "analyzed",
+                        "source": post.get("source", "unknown"),
+                        "data": post,
+                        "progress": f"{i+1}/{total}",
+                        "keyword": keyword,
+                        "skipped": True
+                    }
+                    continue
+
                 try:
                     sentiment_result = await self.ai_service.analyze_sentiment(post["content"])
                     post["sentiment"] = sentiment_result.sentiment

@@ -160,6 +160,16 @@ export const useMonitorStore = defineStore('monitor', {
       }
     },
 
+    async refreshAiSummary(keyword) {
+      try {
+        const res = await api.post('/dashboard/summary/ai/refresh', null, { params: { keyword } })
+        this.aiSummary = res.data
+      } catch (e) {
+        console.error('刷新AI总结失败', e)
+        throw e
+      }
+    },
+
     async testAlert() {
       try {
         await api.post('/alerts/test', { keyword: this.currentKeyword })

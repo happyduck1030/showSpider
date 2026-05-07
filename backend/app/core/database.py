@@ -14,6 +14,7 @@ async def connect_to_mongo():
     db.posts.create_index([("url_hash", 1)], unique=True)
     db.alerts.create_index([("keyword", 1), ("trigger_time", -1)])
     db.monitors.create_index([("keyword", 1)], unique=True)
+    db.ai_summaries.create_index([("keyword", 1)], unique=True)
 
 async def close_mongo_connection():
     global client

@@ -250,30 +250,36 @@ class WeiboScraper:
             print(f"获取微博广场失败: {e}")
             return []
 
-    async def scrape_keyword(self, keyword: str, max_pages: int = 3) -> List[Dict]:
+    async def scrape_keyword(self, keyword: str, max_pages: int = 2, max_posts: int = 20) -> List[Dict]:
         all_posts = []
         login_required = False
 
         for page in range(1, max_pages + 1):
+            if len(all_posts) >= max_posts:
+                break
             print(f"正在爬取关键词'{keyword}'第{page}页...")
             posts = await self.search_keyword(keyword, page)
-            
+
             if not posts and page == 1:
                 print(f"第{page}页没有获取到数据，检查是否需要登录...")
                 login_required = True
                 break
-                
+
             if not posts:
                 print(f"第{page}页没有获取到数据")
                 break
-                
-            all_posts.extend(posts)
+
+            for post in posts:
+                if len(all_posts) >= max_posts:
+                    break
+                all_posts.append(post)
             await asyncio.sleep(2)
 
         if login_required:
             print(f"微博需要登录才能爬取数据，Cookie可能已过期")
 
-        return all_posts
+        print(f"共获取 {len(all_posts)} 条微博")
+        return all_posts[:max_posts]
 
     async def scrape_timeline(self, max_pages: int = 3) -> List[Dict]:
         all_posts = []

@@ -142,22 +142,24 @@ class DoubanScraper:
             print(f"获取豆瓣评论失败: {e}")
             return []
 
-    def scrape_keyword(self, keyword: str, max_pages: int = 3) -> List[Dict]:
+    def scrape_keyword(self, keyword: str, max_pages: int = 1, max_comments: int = 20) -> List[Dict]:
         all_comments = []
 
         movies = self.search_movie(keyword)
-        
+
         if not movies:
             print(f"未找到关于'{keyword}'的电影，尝试去除数字后缀搜索")
             keyword_stripped = re.sub(r'\d+$', '', keyword).strip()
             if keyword_stripped and keyword_stripped != keyword:
                 movies = self.search_movie(keyword_stripped)
-        
+
         if not movies:
             print(f"未找到关于'{keyword}'或'{keyword_stripped}'的电影")
             return all_comments
 
         for movie in movies[:2]:
+            if len(all_comments) >= max_comments:
+                break
             movie_id = movie.get("id", "")
             movie_title = movie.get("title", "")
             print(f"正在爬取电影: {movie_title} (ID: {movie_id})")
@@ -166,17 +168,23 @@ class DoubanScraper:
                 comments = self.get_comments(movie_id, keyword, page)
                 if not comments:
                     break
-                all_comments.extend(comments)
+                for comment in comments:
+                    if len(all_comments) >= max_comments:
+                        break
+                    all_comments.append(comment)
+                if len(all_comments) >= max_comments:
+                    break
                 import time
                 time.sleep(0.5)
 
-        return all_comments
+        print(f"共获取 {len(all_comments)} 条评论")
+        return all_comments[:max_comments]
 
-def run_douban_scraper(keyword: str) -> List[Dict]:
+def run_douban_scraper(keyword: str, max_pages: int = 1, max_comments: int = 20) -> List[Dict]:
     with DoubanScraper() as scraper:
-        return scraper.scrape_keyword(keyword, max_pages=2)
+        return scraper.scrape_keyword(keyword, max_pages=max_pages, max_comments=max_comments)
 
-async def run_douban_scraper_async(keyword: str) -> List[Dict]:
+async def run_douban_scraper_async(keyword: str, max_pages: int = 1, max_comments: int = 20) -> List[Dict]:
     import asyncio
     loop = asyncio.get_event_loop()
-    return await loop.run_in_executor(None, run_douban_scraper, keyword)
+    return await loop.run_in_executor(None, run_douban_scraper, keyword, max_pages, max_comments)

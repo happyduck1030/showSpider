@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 import jieba
 from collections import Counter
 from app.core.database import get_database
-from app.models.schemas import DashboardSummary, TrendDataPoint, WordCloudItem, PostModel
+from app.models.schemas import DashboardSummary, TrendDataPoint, WordCloudItem, PostModel, AISummaryModel
 from app.services.ai_service import ai_service
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
@@ -128,9 +128,14 @@ async def get_posts(
 async def get_ai_summary(keyword: str):
     db = get_database()
 
-    positive_posts = await db.posts.find({"keyword": keyword, "sentiment": "positive"}).limit(3).to_list(3)
-    negative_posts = await db.posts.find({"keyword": keyword, "sentiment": "negative"}).limit(3).to_list(3)
-    neutral_posts = await db.posts.find({"keyword": keyword, "sentiment": "neutral"}).limit(3).to_list(3)
+    existing = await db.ai_summaries.find_one({"keyword": keyword})
+    if existing:
+        existing["_id"] = str(existing["_id"])
+        return existing
+
+    positive_posts = await db.posts.find({"keyword": keyword, "sentiment": "positive"}).limit(2).to_list(2)
+    negative_posts = await db.posts.find({"keyword": keyword, "sentiment": "negative"}).limit(2).to_list(2)
+    neutral_posts = await db.posts.find({"keyword": keyword, "sentiment": "neutral"}).limit(2).to_list(2)
 
     sample_positive = [p.get("content", "") for p in positive_posts if p.get("content")]
     sample_negative = [p.get("content", "") for p in negative_posts if p.get("content")]
@@ -148,4 +153,76 @@ async def get_ai_summary(keyword: str):
         sample_neutral=sample_neutral
     )
 
-    return summary
+    now = datetime.utcnow()
+    ai_summary = AISummaryModel(
+        keyword=keyword,
+        summary=summary.get("summary", ""),
+        main_sentiment=summary.get("main_sentiment", "unknown"),
+        audience_mood=summary.get("audience_mood", ""),
+        key_themes=summary.get("key_themes", []),
+        recommendations=summary.get("recommendations", ""),
+        positive_count=len(positive_posts),
+        negative_count=len(negative_posts),
+        neutral_count=len(neutral_posts),
+        created_at=now,
+        updated_at=now
+    )
+
+    await db.ai_summaries.update_one(
+        {"keyword": keyword},
+        {"$set": ai_summary.model_dump(by_alias=True, exclude={"id"})},
+        upsert=True
+    )
+
+    result = await db.ai_summaries.find_one({"keyword": keyword})
+    result["_id"] = str(result["_id"])
+    return result
+
+@router.post("/summary/ai/refresh")
+async def refresh_ai_summary(keyword: str):
+    db = get_database()
+
+    positive_posts = await db.posts.find({"keyword": keyword, "sentiment": "positive"}).limit(2).to_list(2)
+    negative_posts = await db.posts.find({"keyword": keyword, "sentiment": "negative"}).limit(2).to_list(2)
+    neutral_posts = await db.posts.find({"keyword": keyword, "sentiment": "neutral"}).limit(2).to_list(2)
+
+    sample_positive = [p.get("content", "") for p in positive_posts if p.get("content")]
+    sample_negative = [p.get("content", "") for p in negative_posts if p.get("content")]
+    sample_neutral = [p.get("content", "") for p in neutral_posts if p.get("content")]
+
+    print(f"[AI Summary Refresh] keyword={keyword}, positive={len(sample_positive)}, negative={len(sample_negative)}, neutral={len(sample_neutral)}")
+
+    summary = await ai_service.summarize_reviews(
+        keyword=keyword,
+        positive_count=len(positive_posts),
+        negative_count=len(negative_posts),
+        neutral_count=len(neutral_posts),
+        sample_positive=sample_positive,
+        sample_negative=sample_negative,
+        sample_neutral=sample_neutral
+    )
+
+    now = datetime.utcnow()
+    ai_summary = AISummaryModel(
+        keyword=keyword,
+        summary=summary.get("summary", ""),
+        main_sentiment=summary.get("main_sentiment", "unknown"),
+        audience_mood=summary.get("audience_mood", ""),
+        key_themes=summary.get("key_themes", []),
+        recommendations=summary.get("recommendations", ""),
+        positive_count=len(positive_posts),
+        negative_count=len(negative_posts),
+        neutral_count=len(neutral_posts),
+        created_at=now,
+        updated_at=now
+    )
+
+    await db.ai_summaries.update_one(
+        {"keyword": keyword},
+        {"$set": ai_summary.model_dump(by_alias=True, exclude={"id"})},
+        upsert=True
+    )
+
+    result = await db.ai_summaries.find_one({"keyword": keyword})
+    result["_id"] = str(result["_id"])
+    return result
