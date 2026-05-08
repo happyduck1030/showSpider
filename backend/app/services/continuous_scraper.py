@@ -1,4 +1,5 @@
 import asyncio
+import json
 from datetime import datetime
 from typing import List, Dict, AsyncGenerator
 from app.services.scrapers.douban_scraper import run_douban_scraper_async
@@ -81,10 +82,10 @@ class ContinuousScraper:
                 yield {"type": "complete", "total": 0, "analyzed": 0, "keyword": keyword}
                 return
 
-            yield {"type": "status", "message": f"共获取 {len(all_posts)} 条，正在分析情感...", "keyword": keyword}
+            yield {"type": "status", "message": f"共获取 {len(all_posts)} 条，正在发送评论数据...", "keyword": keyword}
 
             db = get_database()
-            existing_analyzed = set()
+            existing_analyzed = {}
             if db is not None:
                 existing_docs = await db.posts.find(
                     {"url_hash": {"$in": [p.get("url_hash") for p in all_posts]}},
@@ -92,68 +93,75 @@ class ContinuousScraper:
                 ).to_list(len(all_posts))
                 for doc in existing_docs:
                     if doc.get("sentiment") in ("positive", "negative", "neutral"):
-                        existing_analyzed.add(doc["url_hash"])
-                print(f"[{keyword}] 数据库中已有 {len(existing_analyzed)} 条分析结果")
+                        existing_analyzed[doc["url_hash"]] = doc["sentiment"]
 
-            analyzed_count = 0
-            total = len(all_posts)
-
-            for i, post in enumerate(all_posts):
+            posts_to_analyze = []
+            for post in all_posts:
                 url_hash = post.get("url_hash")
                 if url_hash in existing_analyzed:
-                    post["sentiment"] = "already_analyzed"
-                    post["confidence"] = 0
+                    post["sentiment"] = existing_analyzed[url_hash]
+                    post["confidence"] = 0.0
+                    post["analyzed_at"] = datetime.utcnow()
+                    post["skipped"] = True
                     yield {
                         "type": "analyzed",
                         "source": post.get("source", "unknown"),
                         "data": post,
-                        "progress": f"{i+1}/{total}",
+                        "progress": f"已缓存/{len(all_posts)}",
                         "keyword": keyword,
                         "skipped": True
                     }
+                else:
+                    posts_to_analyze.append(post)
+
+            if not posts_to_analyze:
+                yield {"type": "complete", "total": len(all_posts), "analyzed": 0, "keyword": keyword, "message": "所有评论已分析过"}
+                return
+
+            posts_json = json.dumps([{"index": i, **p} for i, p in enumerate(posts_to_analyze)], ensure_ascii=False, default=str)
+            yield {"type": "posts_json", "data": posts_json, "count": len(posts_to_analyze), "keyword": keyword}
+
+            sentiment_map = {}
+            async for result in self.ai_service.batch_analyze_sentiment_stream(posts_to_analyze):
+                if "error" in result:
+                    print(f"流式分析出错: {result['error']}")
                     continue
 
-                try:
-                    sentiment_result = await self.ai_service.analyze_sentiment(post["content"])
-                    post["sentiment"] = sentiment_result.sentiment
-                    post["confidence"] = sentiment_result.confidence
+                idx = result["index"]
+                sentiment = result["sentiment"]
+                url_hash = result.get("url_hash")
+
+                if url_hash and idx < len(posts_to_analyze):
+                    post = posts_to_analyze[idx]
+                    post["sentiment"] = sentiment
+                    post["confidence"] = 0.8
                     post["analyzed_at"] = datetime.utcnow()
-                    analyzed_count += 1
+
                     yield {
                         "type": "analyzed",
                         "source": post.get("source", "unknown"),
                         "data": post,
-                        "progress": f"{i+1}/{total}",
-                        "keyword": keyword
-                    }
-                    await asyncio.sleep(0.2)
-                except Exception as e:
-                    print(f"[{keyword}] AI分析失败: {e}")
-                    post["sentiment"] = "unknown"
-                    post["confidence"] = 0
-                    yield {
-                        "type": "analyzed",
-                        "source": post.get("source", "unknown"),
-                        "data": post,
-                        "progress": f"{i+1}/{total}",
+                        "progress": f"{len(sentiment_map) + 1}/{len(posts_to_analyze)}",
                         "keyword": keyword,
-                        "analyze_error": str(e)
+                        "index": idx
                     }
 
-            db = get_database()
-            if analyzed_count > 0 and db is not None:
+                    sentiment_map[idx] = sentiment
+
+            if sentiment_map and db is not None:
                 try:
-                    for post in all_posts:
-                        await db.posts.update_one(
-                            {"url_hash": post.get("url_hash")},
-                            {"$set": post},
-                            upsert=True
-                        )
-                    print(f"[{keyword}] 存储 {analyzed_count} 条分析后的数据到数据库")
+                    for post in posts_to_analyze:
+                        if post.get("sentiment") in ("positive", "negative", "neutral"):
+                            await db.posts.update_one(
+                                {"url_hash": post.get("url_hash")},
+                                {"$set": post},
+                                upsert=True
+                            )
+                    print(f"[{keyword}] 存储 {len(sentiment_map)} 条分析后的数据到数据库")
                 except Exception as e:
                     print(f"[{keyword}] 存储失败: {e}")
 
-            yield {"type": "complete", "total": total, "analyzed": analyzed_count, "keyword": keyword}
+            yield {"type": "complete", "total": len(all_posts), "analyzed": len(sentiment_map), "keyword": keyword}
 
         except Exception as e:
             print(f"[{keyword}] 流式爬取失败: {e}")

@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted, onUnmounted, watch } from 'vue';
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue';
 import { useMonitorStore } from '../stores/monitor';
 import { useRouter } from 'vue-router';
 import Card from '../components/ui/Card.vue';
@@ -17,6 +17,18 @@ const store = useMonitorStore();
 const currentTime = ref('');
 const currentFilter = ref('全部');
 const isRefreshingSummary = ref(false);
+const isScraping = ref(false);
+const scrapeProgress = ref('');
+const realtimePosts = ref([]);
+const analyzedCount = ref(0);
+const totalCount = ref(0);
+
+const displayPosts = computed(() => {
+  if (isScraping.value) {
+    return realtimePosts.value;
+  }
+  return store.posts || [];
+});
 
 const updateTime = () => {
   const now = new Date();
@@ -32,7 +44,7 @@ const updateTime = () => {
 
 const filterPosts = (filter) => {
   const sentimentMap = { '全部': null, '正面': 'positive', '负面': 'negative', '中性': 'neutral' };
-  store.fetchPosts(store.currentKeyword, 1, 20, sentimentMap[filter]);
+  store.fetchPosts(store.currentKeyword, 1, 100, sentimentMap[filter]);
 };
 
 const formatTime = (time) => {
@@ -58,6 +70,100 @@ const totalPercent = () => {
 
 const goToSettings = () => {
   router.push('/settings');
+};
+
+const startScrape = async () => {
+  if (!store.currentKeyword) {
+    alert('请先选择一个监控关键词');
+    return;
+  }
+  if (isScraping.value) return;
+
+  console.log('[Frontend] 开始爬取, keyword:', store.currentKeyword);
+  isScraping.value = true;
+  realtimePosts.value = [];
+  analyzedCount.value = 0;
+  totalCount.value = 0;
+  scrapeProgress.value = '正在连接...';
+
+  try {
+    const url = `/api/dashboard/scrape/stream?keyword=${encodeURIComponent(store.currentKeyword)}&sources=douban`;
+    console.log('[Frontend] 发送请求到:', url);
+
+    const response = await fetch(url);
+
+    console.log('[Frontend] 收到响应, status:', response.status);
+
+    if (!response.ok) {
+      throw new Error(`HTTP error! status: ${response.status}`);
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
+
+      for (const line of lines) {
+        if (line.startsWith('data: ')) {
+          try {
+            const event = JSON.parse(line.slice(6));
+            handleSSEEvent(event);
+          } catch (e) {
+            console.error('解析SSE事件失败:', e);
+          }
+        }
+      }
+    }
+  } catch (e) {
+    scrapeProgress.value = '爬取失败: ' + e.message;
+    isScraping.value = false;
+  } finally {
+    await store.fetchAll(store.currentKeyword);
+    realtimePosts.value = [];
+    scrapeProgress.value = '爬取完成';
+    isScraping.value = false;
+  }
+};
+
+const handleSSEEvent = (event) => {
+  switch (event.type) {
+    case 'scraped':
+      scrapeProgress.value = `获取到 ${event.source === 'douban' ? '豆瓣' : '微博'} 帖子`;
+      break;
+    case 'status':
+      scrapeProgress.value = event.message;
+      break;
+    case 'existing':
+      analyzedCount.value++;
+      const existingPost = event.data;
+      existingPost._id = existingPost._id || `existing_${existingPost.url_hash}`;
+      realtimePosts.value.push(existingPost);
+      break;
+    case 'posts_json':
+      totalCount.value = event.count;
+      scrapeProgress.value = `准备分析 ${event.count} 条评论`;
+      break;
+    case 'analyzed':
+      analyzedCount.value++;
+      const post = event.data;
+      post._id = `temp_${event.index}`;
+      realtimePosts.value.push(post);
+      scrapeProgress.value = `分析中 ${analyzedCount.value}/${totalCount.value}`;
+      break;
+    case 'complete':
+      scrapeProgress.value = `完成！共 ${event.total} 条，新分析 ${event.analyzed} 条`;
+      break;
+    case 'error':
+      scrapeProgress.value = `错误: ${event.message}`;
+      break;
+  }
 };
 
 let timeInterval = null;
@@ -166,6 +272,21 @@ watch(() => store.currentKeyword, (newKeyword) => {
         <div>
           <h2 class="text-2xl font-bold text-slate-900">{{ store.currentKeyword }}</h2>
           <p class="text-slate-500">实时舆情监控 · AI 情感分析</p>
+        </div>
+        <div class="flex items-center gap-4">
+          <div v-if="isScraping || scrapeProgress" class="flex items-center gap-2 px-4 py-2 bg-blue-50 rounded-lg">
+            <svg class="w-4 h-4 text-blue-500 animate-spin" v-if="isScraping" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+            <span class="text-sm text-blue-700">{{ scrapeProgress }}</span>
+            <span v-if="totalCount > 0" class="text-xs text-blue-500">{{ analyzedCount }}/{{ totalCount }}</span>
+          </div>
+          <Button variant="primary" @click="startScrape" :disabled="isScraping">
+            <svg class="w-4 h-4 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+            {{ isScraping ? '爬取中...' : '开始爬取' }}
+          </Button>
         </div>
       </div>
 
@@ -278,7 +399,7 @@ watch(() => store.currentKeyword, (newKeyword) => {
           </CardHeader>
           <CardContent>
             <div class="space-y-3">
-              <div v-for="post in (store.posts || []).slice(0, 5)" :key="post._id" class="flex items-start gap-3 p-3 bg-slate-50 rounded-lg">
+              <div v-for="post in (realtimePosts.length > 0 ? realtimePosts : (store.posts || [])).slice(0, 10)" :key="post._id" class="flex items-start gap-3 p-3 bg-slate-50 rounded-lg">
                 <Badge :variant="post.sentiment === 'positive' ? 'positive' : post.sentiment === 'negative' ? 'danger' : 'neutral'" size="sm">
                   {{ post.source === 'douban' ? '豆瓣' : '微博' }}
                 </Badge>
@@ -287,7 +408,7 @@ watch(() => store.currentKeyword, (newKeyword) => {
                   <p class="text-xs text-slate-400 mt-1">{{ formatTime(post.timestamp) }}</p>
                 </div>
               </div>
-              <div v-if="!store.posts || store.posts.length === 0" class="text-center text-slate-400 py-8">
+              <div v-if="(!store.posts || store.posts.length === 0) && realtimePosts.length === 0" class="text-center text-slate-400 py-8">
                 暂无舆情数据
               </div>
             </div>
@@ -298,7 +419,7 @@ watch(() => store.currentKeyword, (newKeyword) => {
       <Card>
         <CardHeader>
           <div class="flex items-center justify-between">
-            <h3 class="font-semibold text-slate-900">舆情列表</h3>
+            <h3 class="font-semibold text-slate-900">舆情列表 ({{ store.posts?.length || 0 }} 条)</h3>
             <div class="flex gap-2">
               <Button
                 v-for="filter in ['全部', '正面', '负面', '中性']"
@@ -315,7 +436,7 @@ watch(() => store.currentKeyword, (newKeyword) => {
         <CardContent>
           <div class="space-y-4">
             <div
-              v-for="post in (store.posts || []).slice(0, 10)"
+              v-for="post in displayPosts"
               :key="post._id"
               class="flex items-start gap-4 p-4 bg-slate-50 rounded-xl hover:bg-slate-100 transition-colors"
             >
@@ -345,7 +466,7 @@ watch(() => store.currentKeyword, (newKeyword) => {
                 </span>
               </div>
             </div>
-            <div v-if="!store.posts || store.posts.length === 0" class="py-12 text-center">
+            <div v-if="(!store.posts || store.posts.length === 0) && realtimePosts.length === 0" class="py-12 text-center">
               <svg class="w-16 h-16 mx-auto mb-4 text-slate-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
               </svg>

@@ -1,11 +1,15 @@
 from fastapi import APIRouter, Query
+from fastapi.responses import StreamingResponse
 from typing import List, Optional
 from datetime import datetime, timedelta
 import jieba
+import json
+import asyncio
 from collections import Counter
 from app.core.database import get_database
 from app.models.schemas import DashboardSummary, TrendDataPoint, WordCloudItem, PostModel, AISummaryModel
 from app.services.ai_service import ai_service
+from app.services.scrapers.douban_scraper import run_douban_scraper_async
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
@@ -177,6 +181,134 @@ async def get_ai_summary(keyword: str):
     result = await db.ai_summaries.find_one({"keyword": keyword})
     result["_id"] = str(result["_id"])
     return result
+
+@router.get("/scrape/stream")
+async def scrape_and_analyze_stream(keyword: str, sources: str = "douban,weibo"):
+    source_list = sources.split(",") if sources else ["douban", "weibo"]
+    print(f"\n\n[Dashboard Stream] ================== 开始 ==================")
+    print(f"[Dashboard Stream] keyword={keyword}, sources={source_list}")
+    print(f"[Dashboard Stream] flush=True 测试")
+
+    async def event_generator():
+        try:
+            print(f"[Dashboard Stream] event_generator 开始执行")
+            import sys
+            sys.stdout.flush()
+
+            db = get_database()
+            all_posts = []
+            print(f"[Dashboard Stream] 开始爬取来源: douban (微博已禁用)")
+
+            if "douban" in ["douban"]:
+                try:
+                    douban_posts = await run_douban_scraper_async(keyword)
+                    print(f"[Dashboard Stream] 豆瓣获取 {len(douban_posts)} 条")
+                    all_posts.extend(douban_posts)
+                    for post in douban_posts:
+                        yield f"data: {json.dumps({'type': 'scraped', 'source': 'douban', 'data': post}, default=str)}\n\n"
+                except Exception as e:
+                    print(f"[Dashboard Stream] 豆瓣爬取失败: {e}")
+                    yield f"data: {json.dumps({'type': 'error', 'source': 'douban', 'message': str(e)})}\n\n"
+
+            print(f"[Dashboard Stream] 共获取 {len(all_posts)} 条帖子")
+            print(f"[Dashboard Stream] 准备查询数据库...")
+            if not all_posts:
+                yield f"data: {json.dumps({'type': 'complete', 'total': 0, 'analyzed': 0})}\n\n"
+                return
+
+            existing_map = {}
+            if db is not None:
+                url_hashes = [p.get("url_hash") for p in all_posts if p.get("url_hash")]
+                print(f"[Dashboard Stream] 查询 {len(url_hashes)} 个url_hash是否已存在")
+                if url_hashes:
+                    existing_docs = await db.posts.find(
+                        {"url_hash": {"$in": url_hashes}},
+                        {"url_hash": 1, "sentiment": 1, "content": 1, "user": 1, "source": 1, "timestamp": 1, "meta": 1}
+                    ).to_list(len(url_hashes))
+                    print(f"[Dashboard Stream] 数据库中找到 {len(existing_docs)} 条已存在的帖子")
+                    for doc in existing_docs:
+                        existing_map[doc["url_hash"]] = doc
+
+            posts_to_analyze = []
+            existing_posts = []
+            for post in all_posts:
+                url_hash = post.get("url_hash")
+                sentiment = None
+                if url_hash and url_hash in existing_map:
+                    existing = existing_map[url_hash]
+                    sentiment = existing.get("sentiment", "")
+                    if sentiment in ("positive", "negative", "neutral", "already_analyzed"):
+                        existing["_id"] = str(existing.get("_id", ""))
+                        existing_posts.append(existing)
+                        yield f"data: {json.dumps({'type': 'existing', 'data': existing}, default=str)}\n\n"
+                    else:
+                        posts_to_analyze.append(post)
+                else:
+                    posts_to_analyze.append(post)
+
+            print(f"[Dashboard Stream] 已有分析: {len(existing_posts)} 条, 需分析: {len(posts_to_analyze)} 条")
+            yield f"data: {json.dumps({'type': 'status', 'message': f'获取 {len(all_posts)} 条，其中 {len(existing_posts)} 条已分析，{len(posts_to_analyze)} 条需分析'})}\n\n"
+
+            new_analyzed = 0
+            if posts_to_analyze:
+                print(f"[Dashboard Stream] 开始AI分析 {len(posts_to_analyze)} 条帖子")
+                posts_json = json.dumps([{"index": i, **p} for i, p in enumerate(posts_to_analyze)], ensure_ascii=False, default=str)
+                print(f"[Dashboard Stream] posts_json预览: {posts_json[:500]}")
+                yield f"data: {json.dumps({'type': 'posts_json', 'data': posts_json, 'count': len(posts_to_analyze)})}\n\n"
+
+                print(f"[Dashboard Stream] 准备调用 ai_service.batch_analyze_sentiment_stream")
+                analysis_count = 0
+                async for result in ai_service.batch_analyze_sentiment_stream(posts_to_analyze):
+                    print(f"[Dashboard Stream] AI返回结果: {result}")
+                    if "error" in result:
+                        print(f"[Dashboard Stream] AI分析错误: {result['error']}")
+                        continue
+                    analysis_count += 1
+                    idx = result["index"]
+                    sentiment = result["sentiment"]
+                    if idx < len(posts_to_analyze):
+                        post = posts_to_analyze[idx]
+                        post["sentiment"] = sentiment
+                        post["confidence"] = 0.8
+                        post["analyzed_at"] = datetime.utcnow()
+                        new_analyzed += 1
+                        yield f"data: {json.dumps({'type': 'analyzed', 'index': idx, 'sentiment': sentiment, 'data': post, 'progress': f'{new_analyzed}/{len(posts_to_analyze)}'})}\n\n"
+
+                print(f"[Dashboard Stream] AI分析完成，共 {analysis_count} 条结果")
+
+                if db is not None and new_analyzed > 0:
+                    try:
+                        stored = 0
+                        for post in posts_to_analyze:
+                            if post.get("sentiment") in ("positive", "negative", "neutral"):
+                                await db.posts.update_one(
+                                    {"url_hash": post.get("url_hash")},
+                                    {"$set": post},
+                                    upsert=True
+                                )
+                                stored += 1
+                        print(f"[Dashboard Stream] 存储了 {stored} 条新分析结果到数据库")
+                    except Exception as e:
+                        print(f"存储失败: {e}")
+
+            print(f"[Dashboard Stream] 完成！共 {len(all_posts)} 条，新分析 {new_analyzed} 条")
+            yield f"data: {json.dumps({'type': 'complete', 'total': len(all_posts), 'analyzed': new_analyzed, 'existing': len(existing_posts)})}\n\n"
+
+        except Exception as e:
+            print(f"Dashboard Stream错误: {e}")
+            import traceback
+            traceback.print_exc()
+            yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no"
+        }
+    )
 
 @router.post("/summary/ai/refresh")
 async def refresh_ai_summary(keyword: str):

@@ -131,7 +131,7 @@ export const useMonitorStore = defineStore('monitor', {
       }
     },
 
-    async fetchPosts(keyword, page = 1, size = 20, sentiment = null) {
+    async fetchPosts(keyword, page = 1, size = 100, sentiment = null) {
       try {
         const params = { keyword, page, size }
         if (sentiment) params.sentiment = sentiment

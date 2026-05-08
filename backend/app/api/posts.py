@@ -43,7 +43,7 @@ async def get_posts(
     print(f"[Posts API] keyword={keyword}, sentiment={sentiment}, query={query}")
 
     skip = (page - 1) * size
-    posts = await db.posts.find(query).sort("timestamp", -1).skip(skip).limit(size).to_list(size)
+    posts = await db.posts.find(query).sort([("_id", -1)]).skip(skip).limit(size).to_list(size)
 
     print(f"[Posts API] Found {len(posts)} posts")
 
